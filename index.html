@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D Coordinate &amp; Time-Map Visualizer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      background: #070b14;
+      color: #f1f5f9;
+      min-height: 100vh;
+      padding: 16px;
+    }
+    .app { max-width: 920px; margin: 0 auto; }
+    header {
+      background: #101828;
+      border: 1px solid #1e293b;
+      border-radius: 16px;
+      padding: 16px 18px;
+      margin-bottom: 14px;
+    }
+    h1 { font-size: 1.15rem; color: #38bdf8; margin-bottom: 4px; }
+    .note { font-size: 0.82rem; color: #94a3b8; line-height: 1.45; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: #101828;
+      border: 1px solid #1e293b;
+      border-radius: 16px;
+      padding: 16px;
+    }
+    .card h2 { font-size: 0.98rem; color: #e2e8f0; margin-bottom: 10px; }
+
+    .inputs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    label { display: block; font-size: 0.76rem; color: #94a3b8; margin-bottom: 4px; }
+    input, select {
+      width: 100%;
+      background: #070d19;
+      color: #f8fafc;
+      border: 1px solid #2b3a55;
+      border-radius: 9px;
+      padding: 8px 10px;
+      font-size: 0.86rem;
+    }
+    .btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    button {
+      background: #0284c7;
+      color: #fff;
+      border: none;
+      border-radius: 9px;
+      padding: 8px 12px;
+      font-weight: 600;
+      font-size: 0.82rem;
+      cursor: pointer;
+    }
+    button.alt { background: #1e293b; color: #cbd5e1; }
+
+    .readout {
+      margin-top: 12px;
+      background: #070d19;
+      border: 1px solid #1e293b;
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.84rem;
+      line-height: 1.6;
+      font-variant-numeric: tabular-nums;
+    }
+    .readout strong { color: #7dd3fc; }
+
+    canvas {
+      width: 100%;
+      border-radius: 12px;
+      background: #060a13;
+      border: 1px solid #1e293b;
+      display: block;
+    }
+    #globeCanvas { height: 260px; touch-action: none; }
+    #timeGraphCanvas { height: 150px; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>3D Coordinate Globe &amp; Time-Map Visualizer</h1>
+      <div class="note">
+        Plots any latitude/longitude on a rotatable 3D projection, computes approximate solar/clock offset from longitude, and graphs sun elevation across 24 hours. (Does not track external people or phone numbers.)
+      </div>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <h2>3D Coordinate Projection (Drag to Rotate)</h2>
+        <canvas id="globeCanvas" width="420" height="260"></canvas>
+        <h2 style="margin-top:14px;">24-Hour Solar Elevation Graph</h2>
+        <canvas id="timeGraphCanvas" width="420" height="150"></canvas>
+      </div>
+
+      <div class="card">
+        <h2>Coordinates &amp; Reference Points</h2>
+        <div class="inputs">
+          <div>
+            <label for="latInput">Latitude (-90 to 90)</label>
+            <input type="number" id="latInput" step="0.01" min="-90" max="90" value="22.69" />
+          </div>
+          <div>
+            <label for="lonInput">Longitude (-180 to 180)</label>
+            <input type="number" id="lonInput" step="0.01" min="-180" max="180" value="88.39" />
+          </div>
+        </div>
+
+        <label for="presetSelect">Quick Reference Coordinates</label>
+        <select id="presetSelect" onchange="applyPreset()">
+          <option value="22.69,88.39,Sodepur / Kolkata Area">Sodepur / Kolkata Area (22.69° N, 88.39° E)</option>
+          <option value="28.61,77.21,New Delhi">New Delhi (28.61° N, 77.21° E)</option>
+          <option value="35.68,139.69,Tokyo">Tokyo (35.68° N, 139.69° E)</option>
+          <option value="51.51,-0.13,London">London (51.51° N, 0.13° W)</option>
+          <option value="40.71,-74.01,New York">New York (40.71° N, 74.01° W)</option>
+        </select>
+
+        <div class="btns">
+          <button onclick="useMyDeviceGPS()">My Device GPS</button>
+          <button class="alt" onclick="updateAll()">Update 3D Map</button>
+        </div>
+
+        <div class="readout" id="infoBox"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const globe = document.getElementById('globeCanvas');
+    const gctx = globe.getContext('2d');
+    const graph = document.getElementById('timeGraphCanvas');
+    const tctx = graph.getContext('2d');
+
+    let rotY = 0.6, rotX = 0.35, dragging = false, lastX = 0, lastY = 0;
+
+    function getCoords() {
+      const lat = Math.max(-90, Math.min(90, parseFloat(document.getElementById('latInput').value) || 0));
+      const lon = Math.max(-180, Math.min(180, parseFloat(document.getElementById('lonInput').value) || 0));
+      return { lat, lon };
+    }
+
+    function applyPreset() {
+      const [lat, lon] = document.getElementById('presetSelect').value.split(',');
+      document.getElementById('latInput').value = lat;
+      document.getElementById('lonInput').value = lon;
+      updateAll();
+    }
+
+    function useMyDeviceGPS() {
+      if (!navigator.geolocation) {
+        alert('Geolocation is not supported in this browser.');
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        pos => {
+          document.getElementById('latInput').value = pos.coords.latitude.toFixed(4);
+          document.getElementById('lonInput').value = pos.coords.longitude.toFixed(4);
+          updateAll();
+        },
+        () => alert('Location permission was denied or unavailable.')
+      );
+    }
+
+    function project3D(latDeg, lonDeg) {
+      const lat = (latDeg * Math.PI) / 180;
+      const lon = (lonDeg * Math.PI) / 180 + rotY;
+      const cosLat = Math.cos(lat);
+      let x = cosLat * Math.sin(lon);
+      let y = Math.sin(lat);
+      let z = cosLat * Math.cos(lon);
+
+      const cosX = Math.cos(rotX), sinX = Math.sin(rotX);
+      const y2 = y * cosX - z * sinX;
+      const z2 = y * sinX + z * cosX;
+      return { x, y: y2, z: z2 };
+    }
+
+    function drawGlobe() {
+      const { lat, lon } = getCoords();
+      const w = globe.width, h = globe.height;
+      const cx = w / 2, cy = h / 2, r = 96;
+      gctx.clearRect(0, 0, w, h);
+
+      gctx.strokeStyle = '#1e3a5f';
+      gctx.lineWidth = 1.5;
+      gctx.beginPath();
+      gctx.arc(cx, cy, r, 0, Math.PI * 2);
+      gctx.stroke();
+
+      // Latitude & longitude wireframe lines
+      gctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+      gctx.lineWidth = 1;
+      for (let la = -60; la <= 60; la += 30) {
+        gctx.beginPath();
+        for (let lo = -180; lo <= 180; lo += 15) {
+          const p = project3D(la, lo);
+          const sx = cx + p.x * r, sy = cy - p.y * r;
+          lo === -180 ? gctx.moveTo(sx, sy) : gctx.lineTo(sx, sy);
+        }
+        gctx.stroke();
+      }
+      for (let lo = -180; lo < 180; lo += 30) {
+        gctx.beginPath();
+        for (let la = -90; la <= 90; la += 15) {
+          const p = project3D(la, lo);
+          const sx = cx + p.x * r, sy = cy - p.y * r;
+          la === -90 ? gctx.moveTo(sx, sy) : gctx.lineTo(sx, sy);
+        }
+        gctx.stroke();
+      }
+
+      const target = project3D(lat, lon);
+      const tx = cx + target.x * r;
+      const ty = cy - target.y * r;
+
+      // Vertical pin spike in 3D projection
+      gctx.strokeStyle = target.z >= 0 ? '#38bdf8' : '#64748b';
+      gctx.lineWidth = 2;
+      gctx.beginPath();
+      gctx.moveTo(tx, ty);
+      gctx.lineTo(tx + target.x * 18, ty - target.y * 18);
+      gctx.stroke();
+
+      gctx.fillStyle = target.z >= 0 ? '#facc15' : '#475569';
+      gctx.beginPath();
+      gctx.arc(tx + target.x * 18, ty - target.y * 18, 5, 0, Math.PI * 2);
+      gctx.fill();
+    }
+
+    function drawTimeGraph() {
+      const { lat, lon } = getCoords();
+      const w = graph.width, h = graph.height;
+      tctx.clearRect(0, 0, w, h);
+
+      // Horizon line (noon is peak, midnight is lowest)
+      const midY = h * 0.58;
+      tctx.strokeStyle = '#334155';
+      tctx.beginPath();
+      tctx.moveTo(10, midY);
+      tctx.lineTo(w - 10, midY);
+      tctx.stroke();
+
+      const latRad = (lat * Math.PI) / 180;
+      const solarShiftHours = lon / 15;
+
+      tctx.strokeStyle = '#38bdf8';
+      tctx.lineWidth = 2;
+      tctx.beginPath();
+      for (let hr = 0; hr <= 24; hr += 0.5) {
+        const solarAngle = ((hr + solarShiftHours - 12) / 24) * Math.PI * 2;
+        const elevation = Math.cos(solarAngle) * Math.cos(latRad * 0.4);
+        const px = 10 + (hr / 24) * (w - 20);
+        const py = midY - elevation * (h * 0.36);
+        hr === 0 ? tctx.moveTo(px, py) : tctx.lineTo(px, py);
+      }
+      tctx.stroke();
+
+      // Current time marker
+      const now = new Date();
+      const nowHr = now.getHours() + now.getMinutes() / 60;
+      const markerX = 10 + (nowHr / 24) * (w - 20);
+      tctx.strokeStyle = '#facc15';
+      tctx.beginPath();
+      tctx.moveTo(markerX, 10);
+      tctx.lineTo(markerX, h - 10);
+      tctx.stroke();
+    }
+
+    function updateInfo() {
+      const { lat, lon } = getCoords();
+      const now = new Date();
+      const utcMinutes = now.getUTCHours() * 60 + now.getUTCMinutes();
+      const solarOffsetMinutes = Math.round(lon * 4);
+      const localSolarTotal = ((utcMinutes + solarOffsetMinutes) % 1440 + 1440) % 1440;
+      const sh = String(Math.floor(localSolarTotal / 60)).padStart(2, '0');
+      const sm = String(localSolarTotal % 60).padStart(2, '0');
+      const estZone = Math.round(lon / 15);
+
+      document.getElementById('infoBox').innerHTML = `
+        <div><strong>Selected Point:</strong> ${lat.toFixed(2)}°, ${lon.toFixed(2)}°</div>
+        <div><strong>Approx. Solar Time:</strong> ${sh}:${sm}</div>
+        <div><strong>Nearest 15° Meridian Offset:</strong> UTC${estZone >= 0 ? '+' : ''}${estZone}</div>
+        <div><strong>System Local Clock:</strong> ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</div>
+      `;
+    }
+
+    function updateAll() {
+      drawGlobe();
+      drawTimeGraph();
+      updateInfo();
+    }
+
+    globe.addEventListener('pointerdown', e => {
+      dragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+    });
+    window.addEventListener('pointermove', e => {
+      if (!dragging) return;
+      rotY += (e.clientX - lastX) * 0.012;
+      rotX = Math.max(-1.2, Math.min(1.2, rotX + (e.clientY - lastY) * 0.012));
+      lastX = e.clientX;
+      lastY = e.clientY;
+      drawGlobe();
+    });
+    window.addEventListener('pointerup', () => { dragging = false; });
+
+    updateAll();
+    setInterval(() => { drawTimeGraph(); updateInfo(); }, 1000);
+  </script>
+</body>
+  </html>
+  
